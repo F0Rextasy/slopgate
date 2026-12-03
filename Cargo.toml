@@ -1,0 +1,37 @@
+[package]
+name = "slopgate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Deterministic Rust + tree-sitter gate that catches AI coding slop (fake tests, swallowed errors, lint bypasses, secret leaks) in milliseconds with 0 LLM tokens."
+license = "MIT"
+repository = "https://github.com/F0Rextasy/slopgate"
+readme = "README.md"
+exclude = ["assets/demo.gif", "assets/demo-blocked.png", "PLAN.md"]
+keywords = ["ai-slop", "tree-sitter", "code-review", "claude-code", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tree-sitter = "0.24"
+tree-sitter-javascript = "0.23"
+tree-sitter-python = "0.23"
+tree-sitter-rust = "0.23"
+tree-sitter-typescript = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

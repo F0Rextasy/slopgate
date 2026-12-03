@@ -1,0 +1,32 @@
+# slopgate configuration
+# Drop this file as `slopgate.toml` in your repository root.
+
+max_files = 15
+max_added_lines = 600
+
+ignore = [
+  "node_modules",
+  "target",
+  "dist",
+  "build",
+  ".git",
+  "Cargo.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+]
+
+[rules]
+# Valid severities: "error", "warn", "off"
+empty-catch = "error"
+test-weakening = "error"
+tautology-assert = "error"
+lint-bypass = "error"
+placeholder-impl = "error"
+hardcoded-secret = "error"
+debug-leftover = "warn"
+guard-removal = "warn"
+comment-slop = "warn"
+thin-wrapper = "warn"
+dep-bloat = "warn"
+diff-bloat = "warn"
