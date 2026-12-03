@@ -10,6 +10,7 @@ pub enum Lang {
     JavaScript,
     Python,
     Rust,
+    Go,
     Config,
     Unknown,
 }
@@ -37,6 +38,7 @@ impl Lang {
             "js" | "jsx" | "mjs" | "cjs" => Lang::JavaScript,
             "py" | "pyi" => Lang::Python,
             "rs" => Lang::Rust,
+            "go" => Lang::Go,
             _ => Lang::Unknown,
         }
     }
@@ -44,7 +46,7 @@ impl Lang {
     pub fn is_ast_supported(self) -> bool {
         matches!(
             self,
-            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Python | Lang::Rust
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Python | Lang::Rust | Lang::Go
         )
     }
 }
@@ -60,6 +62,7 @@ pub fn parse_tree(lang: Lang, source: &str) -> Option<Tree> {
         Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         Lang::Python => tree_sitter_python::LANGUAGE.into(),
         Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
+        Lang::Go => tree_sitter_go::LANGUAGE.into(),
         Lang::Config | Lang::Unknown => return None,
     };
     THREAD_PARSER.with(|cell| {
@@ -115,7 +118,7 @@ pub fn range_intersects(start_line: usize, end_line: usize, sorted_lines: &[usiz
     idx < sorted_lines.len() && sorted_lines[idx] <= end_line
 }
 
-/// Returns true if a file path looks like a test file across TS/JS/Python/Rust.
+/// Returns true if a file path looks like a test file across TS/JS/Python/Rust/Go.
 pub fn is_test_file(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let lower = lower.trim_start_matches("./");
@@ -143,6 +146,7 @@ pub fn is_test_file(path: &str) -> bool {
         || lower.ends_with(".spec.cjs")
         || lower.ends_with("_test.rs")
         || lower.ends_with("_test.py")
+        || lower.ends_with("_test.go")
         || lower.rsplit('/').next().is_some_and(|name| {
             name == "conftest.py" || (name.starts_with("test_") && name.ends_with(".py"))
         })

@@ -1,0 +1,134 @@
+name: "slopgate AI Slop Diff Gate"
+description: "Deterministic Rust + tree-sitter gate that catches AI coding slop in PR diffs with 0 LLM tokens."
+author: "F0Rextasy"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  version:
+    description: "slopgate release tag to download (e.g. v0.3.0)."
+    required: false
+    default: "v0.3.0"
+  base:
+    description: "Git base ref to diff against (defaults to origin/<base_ref> on PRs, or HEAD~1 on push)."
+    required: false
+    default: ""
+  paths:
+    description: "Optional space-separated file/directory paths to scan directly instead of git diff."
+    required: false
+    default: ""
+  format:
+    description: "Output format: github (default), human, agent, json, or sarif."
+    required: false
+    default: "github"
+  strict:
+    description: "Treat warnings as blocking errors ('true' or 'false')."
+    required: false
+    default: "false"
+  config:
+    description: "Optional path to a custom slopgate.toml configuration file."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download slopgate release binary
+      shell: bash
+      env:
+        SLOPGATE_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/slopgate"
+        mkdir -p "${BIN_DIR}"
+
+        OS="$(uname -s)"
+        ARCH="$(uname -m)"
+        case "${OS}" in
+          Linux)
+            TARGET="x86_64-unknown-linux-musl"
+            EXT="tar.gz"
+            ;;
+          Darwin)
+            if [ "${ARCH}" = "arm64" ]; then
+              TARGET="aarch64-apple-darwin"
+            else
+              TARGET="x86_64-apple-darwin"
+            fi
+            EXT="tar.gz"
+            ;;
+          MINGW*|MSYS*|CYGWIN*|Windows_NT)
+            TARGET="x86_64-pc-windows-msvc"
+            EXT="zip"
+            ;;
+          *)
+            echo "Unsupported OS: ${OS}" >&2
+            exit 1
+            ;;
+        esac
+
+        ASSET="slopgate-${TARGET}.${EXT}"
+        BASE_URL="https://github.com/F0Rextasy/slopgate/releases/download/${SLOPGATE_VERSION}"
+        curl -fsSL "${BASE_URL}/${ASSET}" -o "${BIN_DIR}/${ASSET}"
+
+        if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${BIN_DIR}/SHA256SUMS.txt" 2>/dev/null; then
+          EXPECTED="$(grep "  ${ASSET}\$" "${BIN_DIR}/SHA256SUMS.txt" | awk '{print $1}' || true)"
+          if [ -n "${EXPECTED}" ]; then
+            if command -v sha256sum >/dev/null 2>&1; then
+              ACTUAL="$(sha256sum "${BIN_DIR}/${ASSET}" | awk '{print $1}')"
+            else
+              ACTUAL="$(shasum -a 256 "${BIN_DIR}/${ASSET}" | awk '{print $1}')"
+            fi
+            if [ "${EXPECTED}" != "${ACTUAL}" ]; then
+              echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+              exit 1
+            fi
+          fi
+        fi
+
+        if [ "${EXT}" = "zip" ]; then
+          unzip -qo "${BIN_DIR}/${ASSET}" -d "${BIN_DIR}"
+        else
+          tar -xzf "${BIN_DIR}/${ASSET}" -C "${BIN_DIR}"
+          chmod +x "${BIN_DIR}/slopgate"
+        fi
+        echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+
+    - name: Run slopgate check
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        GH_BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        ARGS=(check --format "${INPUT_FORMAT}")
+
+        if [ "${INPUT_STRICT}" = "true" ]; then
+          ARGS+=(--strict)
+        fi
+        if [ -n "${INPUT_CONFIG}" ]; then
+          ARGS+=(--config "${INPUT_CONFIG}")
+        fi
+
+        if [ -n "${INPUT_PATHS}" ]; then
+          # shellcheck disable=SC2206
+          PATH_LIST=(${INPUT_PATHS})
+          ARGS+=("${PATH_LIST[@]}")
+        else
+          BASE_REF="${INPUT_BASE}"
+          if [ -z "${BASE_REF}" ]; then
+            if [ -n "${GH_BASE_REF}" ]; then
+              BASE_REF="origin/${GH_BASE_REF}"
+            else
+              BASE_REF="HEAD~1"
+            fi
+          fi
+          ARGS+=(--base "${BASE_REF}")
+        fi
+
+        slopgate "${ARGS[@]}"

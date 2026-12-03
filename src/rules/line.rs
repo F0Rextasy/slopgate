@@ -65,12 +65,17 @@ pub(crate) fn run_line_rules(ctx: &FileScanCtx<'_>, out: &mut Vec<Finding>) {
         // #2 test-weakening (explicit skip/ignore)
         if is_code_lang {
             if let Some(sev) = enabled(cfg, "test-weakening", Severity::Error) {
-                if !is_suppressed(suppressions, *line_no, "test-weakening")
-                    && pats
-                        .test_skip
-                        .find_iter(trimmed)
-                        .any(|m| is_code_pos(m.start()))
-                {
+                let matched_skip = pats
+                    .test_skip
+                    .find_iter(trimmed)
+                    .any(|m| is_code_pos(m.start()))
+                    || (lang == Lang::Go
+                        && in_test_file
+                        && pats
+                            .go_test_skip
+                            .find_iter(trimmed)
+                            .any(|m| is_code_pos(m.start())));
+                if !is_suppressed(suppressions, *line_no, "test-weakening") && matched_skip {
                     out.push(Finding {
                         file: fc.path.clone(),
                         line: *line_no,
@@ -221,6 +226,32 @@ pub(crate) fn run_line_rules(ctx: &FileScanCtx<'_>, out: &mut Vec<Finding>) {
                 }
             }
         }
+
+        // User-defined [[custom_rules]] from slopgate.toml
+        for rule in &cfg.custom_rules {
+            let sev = cfg.severity_for(&rule.id, rule.severity);
+            if sev == Severity::Off {
+                continue;
+            }
+            if !rule.matches_path(&fc.path) {
+                continue;
+            }
+            if is_suppressed(suppressions, *line_no, &rule.id) {
+                continue;
+            }
+            if let Some(re) = &rule.compiled {
+                if re.is_match(text) {
+                    out.push(Finding {
+                        file: fc.path.clone(),
+                        line: *line_no,
+                        rule_id: rule.id.clone(),
+                        severity: sev,
+                        message: rule.message.clone(),
+                        snippet: trim_snippet(trimmed),
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -244,6 +275,14 @@ pub fn has_tautology_in_code<F: Fn(usize) -> bool>(trimmed: &str, is_code_pos: &
     }
 
     for cap in pats.tautology_assert_eq.captures_iter(trimmed) {
+        if let (Some(full), Some(lhs), Some(rhs)) = (cap.get(0), cap.get(1), cap.get(2)) {
+            if lhs.as_str().trim() == rhs.as_str().trim() && is_code_pos(full.start()) {
+                return true;
+            }
+        }
+    }
+
+    for cap in pats.tautology_go_equal.captures_iter(trimmed) {
         if let (Some(full), Some(lhs), Some(rhs)) = (cap.get(0), cap.get(1), cap.get(2)) {
             if lhs.as_str().trim() == rhs.as_str().trim() && is_code_pos(full.start()) {
                 return true;

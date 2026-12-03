@@ -187,9 +187,11 @@ fn escape_github_property(s: &str) -> String {
 }
 
 fn render_sarif(report: &ScanReport) -> String {
-    let rules: Vec<serde_json::Value> = built_in_rules()
+    let mut seen_rule_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut rules: Vec<serde_json::Value> = built_in_rules()
         .iter()
         .map(|r| {
+            seen_rule_ids.insert(r.id.to_string());
             let level = match r.default_severity {
                 Severity::Error => "error",
                 Severity::Warn => "warning",
@@ -202,6 +204,21 @@ fn render_sarif(report: &ScanReport) -> String {
             })
         })
         .collect();
+
+    for f in &report.findings {
+        if seen_rule_ids.insert(f.rule_id.clone()) {
+            let level = match f.severity {
+                Severity::Error => "error",
+                Severity::Warn => "warning",
+                Severity::Off => "none",
+            };
+            rules.push(json!({
+                "id": f.rule_id,
+                "shortDescription": { "text": f.message },
+                "defaultConfiguration": { "level": level }
+            }));
+        }
+    }
 
     let results: Vec<serde_json::Value> = report.findings.iter().map(finding_to_sarif).collect();
     let sarif = json!({

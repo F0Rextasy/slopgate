@@ -58,6 +58,7 @@ pub(crate) fn run_file_diff_delta_rules(ctx: &FileScanCtx<'_>, out: &mut Vec<Fin
                         is_test_line(*ln)
                             && pats.assert_call.is_match(l)
                             && !pats.test_skip.is_match(l)
+                            && !(lang == Lang::Go && pats.go_test_skip.is_match(l))
                             && !is_tautology_line(l)
                     })
                     .count();

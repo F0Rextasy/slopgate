@@ -756,3 +756,533 @@ diff --git a/src/a.ts b/src/a.ts
     let path_rep = analyze_changes(&changes, &cfg, None, false, SourceMode::None);
     assert!(!rule_ids(&path_rep).contains("diff-bloat"));
 }
+
+#[test]
+fn go_empty_catch_catches_empty_err_if_and_swallowed_call() {
+    let diff = "\
+diff --git a/pkg/client.go b/pkg/client.go
+--- a/pkg/client.go
++++ b/pkg/client.go
+@@ -1,0 +1,9 @@
++package client
++
++func Fetch() {
++	err := doRequest()
++	if err != nil {
++	}
++	_ = closeConn()
++}
+";
+    let report = scan_diff(diff);
+    let empties: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "empty-catch")
+        .collect();
+    assert_eq!(
+        empties.len(),
+        2,
+        "expected both empty if err != nil and _ = closeConn(), got: {empties:?}"
+    );
+}
+
+#[test]
+fn go_empty_catch_allows_guarded_returns_and_non_call_blank_assignments() {
+    let diff = "\
+diff --git a/pkg/client.go b/pkg/client.go
+--- a/pkg/client.go
++++ b/pkg/client.go
+@@ -1,0 +1,19 @@
++package client
++
++import (
++	\"errors\"
++	\"io\"
++)
++
++var _ io.Reader = (*MyReader)(nil)
++
++func Fetch(x int) error {
++	_ = x
++	err := doRequest()
++	if err != nil {
++		return err
++	}
++	if errors.Is(err, io.EOF) {
++	}
++	return nil
++}
+";
+    let report = scan_diff(diff);
+    assert!(
+        !rule_ids(&report).contains("empty-catch"),
+        "guarded Go returns and non-call blank assignments must not fire empty-catch: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn go_test_weakening_catches_t_skip_and_dropped_assertions() {
+    let diff = "\
+diff --git a/pkg/client_test.go b/pkg/client_test.go
+--- a/pkg/client_test.go
++++ b/pkg/client_test.go
+@@ -1,6 +1,5 @@
+ package client
+ 
+ func TestFetch(t *testing.T) {
+-	require.NoError(t, err)
+-	assert.Equal(t, 200, status)
++	t.Skip(\"flaky in CI\")
++	t.SkipNow()
+ }
+";
+    let report = scan_diff(diff);
+    let weakened: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "test-weakening")
+        .collect();
+    assert!(
+        weakened.len() >= 2,
+        "expected t.Skip and dropped assertion findings, got: {weakened:?}"
+    );
+}
+
+#[test]
+fn go_test_weakening_allows_non_test_skip_method_calls() {
+    let diff = "\
+diff --git a/pkg/query.go b/pkg/query.go
+--- a/pkg/query.go
++++ b/pkg/query.go
+@@ -1,0 +1,6 @@
++package query
++
++func Page(q Query) Query {
++	return q.Skip(10)
++}
+";
+    let report = scan_diff(diff);
+    assert!(
+        !rule_ids(&report).contains("test-weakening"),
+        "non-test q.Skip(10) must not trigger test-weakening: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn go_placeholder_impl_catches_panic_not_implemented_and_todo() {
+    let diff = "\
+diff --git a/pkg/service.go b/pkg/service.go
+--- a/pkg/service.go
++++ b/pkg/service.go
+@@ -1,0 +1,14 @@
++package service
++
++func A() {
++	panic(\"not implemented\")
++}
++func B() {
++	panic(\"TODO: wire handler\")
++}
++func RealPanic(err error) {
++	if err != nil {
++		panic(err)
++	}
++	panic(\"unexpected nil context\")
++}
+";
+    let report = scan_diff(diff);
+    let placeholders: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "placeholder-impl")
+        .collect();
+    assert_eq!(
+        placeholders.len(),
+        2,
+        "expected only panic not implemented and panic TODO, got: {placeholders:?}"
+    );
+}
+
+#[test]
+fn go_thin_wrapper_catches_free_function_and_skips_methods_and_logic() {
+    let diff = "\
+diff --git a/pkg/wrap.go b/pkg/wrap.go
+--- a/pkg/wrap.go
++++ b/pkg/wrap.go
+@@ -1,0 +1,19 @@
++package wrap
++
++func PassThrough(a, b int) int {
++	return compute(a, b)
++}
++
++func WithTransform(a, b int) int {
++	return compute(a+1, b)
++}
++
++func Getter() int {
++	return defaultLimit()
++}
++
++func (s *Store) Get(id string) User {
++	return s.inner.Get(id)
++}
+";
+    let report = scan_diff(diff);
+    let thin: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "thin-wrapper")
+        .collect();
+    assert_eq!(
+        thin.len(),
+        1,
+        "expected only free pass-through Go function, got: {thin:?}"
+    );
+    assert_eq!(thin[0].line, 3);
+}
+
+#[test]
+fn go_tautology_and_guard_removal() {
+    let diff = "\
+diff --git a/pkg/auth.go b/pkg/auth.go
+--- a/pkg/auth.go
++++ b/pkg/auth.go
+@@ -1,4 +1,3 @@
+ package auth
+-if err != nil {
+-	return err
+-}
++return nil
+diff --git a/pkg/auth_test.go b/pkg/auth_test.go
+--- a/pkg/auth_test.go
++++ b/pkg/auth_test.go
+@@ -1,0 +1,7 @@
++package auth
++
++func TestAuth(t *testing.T) {
++	assert.True(t, true)
++	assert.Equal(t, user, user)
++}
+";
+    let report = scan_diff(diff);
+    let ids = rule_ids(&report);
+    assert!(ids.contains("guard-removal"));
+    assert!(ids.contains("tautology-assert"));
+}
+
+#[test]
+fn go_string_literals_and_comments_do_not_trigger_code_rules() {
+    let diff = "\
+diff --git a/pkg/docs.go b/pkg/docs.go
+--- a/pkg/docs.go
++++ b/pkg/docs.go
+@@ -1,0 +1,9 @@
++package docs
++
++func Help() string {
++	a := \"panic(\\\"not implemented\\\")\"
++	b := `panic(\"TODO\")`
++	return a + b
++}
+";
+    let report = scan_diff(diff);
+    assert!(
+        report.findings.is_empty(),
+        "Go string literals must not trigger placeholder-impl: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn hollow_test_catches_ts_js_empty_and_assertionless_tests() {
+    let diff = "\
+diff --git a/tests/user.test.ts b/tests/user.test.ts
+--- a/tests/user.test.ts
++++ b/tests/user.test.ts
+@@ -1,0 +1,11 @@
++test('loads user without asserting', () => {
++  const user = loadUser(1);
++  formatUser(user);
++});
++
++it('empty body', () => {});
+diff --git a/tests/user.spec.js b/tests/user.spec.js
+--- a/tests/user.spec.js
++++ b/tests/user.spec.js
+@@ -1,0 +1,4 @@
++it('runs js without asserting', function () {
++  computeTotal([1, 2, 3]);
++});
+";
+    let report = scan_diff(diff);
+    let hollow: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "hollow-test")
+        .collect();
+    assert_eq!(
+        hollow.len(),
+        3,
+        "expected 3 hollow TS/JS tests, got: {hollow:?}"
+    );
+}
+
+#[test]
+fn hollow_test_allows_ts_js_expects_helpers_and_throws() {
+    let diff = "\
+diff --git a/tests/user.test.ts b/tests/user.test.ts
+--- a/tests/user.test.ts
++++ b/tests/user.test.ts
+@@ -1,0 +1,20 @@
++test('uses expect', () => {
++  expect(loadUser(1).ok).toBe(true);
++});
++
++it('uses check helper', () => {
++  checkUserInvariant(loadUser(1));
++});
++
++it('uses verify helper', () => {
++  verifyResponse(fetchUser());
++});
++
++it('uses assert helper', () => {
++  assertValidToken(makeToken());
++});
++
++test('explicit throw check', () => {
++  if (!isReady()) throw new Error('not ready');
++});
+";
+    let report = scan_diff(diff);
+    assert!(
+        !rule_ids(&report).contains("hollow-test"),
+        "valid TS/JS tests with expects/helpers/throws must not trigger hollow-test: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn hollow_test_catches_python_and_allows_assert_raises_and_helpers() {
+    let diff = "\
+diff --git a/tests/test_billing.py b/tests/test_billing.py
+--- a/tests/test_billing.py
++++ b/tests/test_billing.py
+@@ -1,0 +1,24 @@
++import pytest
++
++def test_hollow_invoice():
++    invoice = build_invoice(100)
++    str(invoice)
++
++def test_real_assert():
++    assert build_invoice(100).total == 100
++
++def test_pytest_raises():
++    with pytest.raises(ValueError):
++        build_invoice(-1)
++
++def test_helper_verify():
++    verify_invoice(build_invoice(50))
++
++def test_helper_check():
++    check_totals(build_invoice(50))
++
++@pytest.fixture
++def test_fixture_data():
++    return build_invoice(10)
+";
+    let report = scan_diff(diff);
+    let hollow: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "hollow-test")
+        .collect();
+    assert_eq!(
+        hollow.len(),
+        1,
+        "expected only test_hollow_invoice to trigger hollow-test, got: {hollow:?}"
+    );
+    assert_eq!(hollow[0].line, 3);
+}
+
+#[test]
+fn hollow_test_catches_rust_and_allows_should_panic_result_and_helpers() {
+    let diff = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,0 +1,33 @@
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn hollow_rust_test() {
++        let _ = compute(42);
++    }
++
++    #[test]
++    #[should_panic(expected = \"overflow\")]
++    fn panics_on_overflow() {
++        compute(u64::MAX);
++    }
++
++    #[test]
++    fn uses_assert_macro() {
++        assert_eq!(compute(2), 4);
++    }
++
++    #[test]
++    fn uses_helper_verify() {
++        verify_output(compute(3));
++    }
++
++    #[test]
++    fn uses_expect_method() {
++        parse_value(\"42\").expect(\"valid number\");
++    }
++
++    #[test]
++    fn returns_result_with_try() -> Result<(), String> {
++        parse_value(\"42\")?;
++        Ok(())
++    }
++}
+";
+    let report = scan_diff(diff);
+    let hollow: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "hollow-test")
+        .collect();
+    assert_eq!(
+        hollow.len(),
+        1,
+        "expected only hollow_rust_test to fire, got: {hollow:?}"
+    );
+    assert_eq!(hollow[0].line, 4);
+}
+
+#[test]
+fn hollow_test_catches_go_and_allows_testing_t_testify_and_testmain() {
+    let diff = "\
+diff --git a/pkg/math_test.go b/pkg/math_test.go
+--- a/pkg/math_test.go
++++ b/pkg/math_test.go
+@@ -1,0 +1,27 @@
++package mathpkg
++
++import \"testing\"
++
++func TestMain(m *testing.M) {
++	m.Run()
++}
++
++func TestHollowAdd(t *testing.T) {
++	res := Add(1, 2)
++	_ = res
++}
++
++func TestRealAdd(t *testing.T) {
++	if Add(1, 2) != 3 {
++		t.Fatalf(\"unexpected sum\")
++	}
++}
++
++func TestHelperCheck(t *testing.T) {
++	checkSum(t, Add(2, 3), 5)
++}
++
++func TestTestify(t *testing.T) {
++	require.Equal(t, 5, Add(2, 3))
++}
+";
+    let report = scan_diff(diff);
+    let hollow: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "hollow-test")
+        .collect();
+    assert_eq!(
+        hollow.len(),
+        1,
+        "expected only TestHollowAdd to fire hollow-test, got: {hollow:?}"
+    );
+    assert_eq!(hollow[0].line, 9);
+}
+
+#[test]
+fn hollow_test_configurable_severity_and_inline_suppression() {
+    let diff = "\
+diff --git a/tests/smoke.test.ts b/tests/smoke.test.ts
+--- a/tests/smoke.test.ts
++++ b/tests/smoke.test.ts
+@@ -1,0 +1,6 @@
++// slopgate-ignore[hollow-test]: intentional smoke boot test
++test('boots app', () => { bootApp(); });
++
++test('still hollow', () => { bootApp(); });
+";
+    let mut cfg = Config::default();
+    cfg.rules
+        .insert("hollow-test".into(), crate::config::Severity::Warn);
+    let changes = parse_unified_diff(diff);
+    let report = analyze_changes(&changes, &cfg, None, true, SourceMode::None);
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.warn_count, 1);
+    assert_eq!(report.findings[0].rule_id, "hollow-test");
+    assert_eq!(report.findings[0].line, 4);
+}
+
+#[test]
+fn custom_rules_matches_pattern_and_respects_file_glob_and_suppression() {
+    let cfg = Config::from_toml_str(
+        r#"
+[[custom_rules]]
+id = "no-eval"
+severity = "error"
+pattern = "\\beval\\s*\\("
+message = "Dynamic eval() is forbidden."
+file_glob = "src/**/*.ts"
+
+[[custom_rules]]
+id = "disabled-rule"
+severity = "off"
+pattern = "FORBIDDEN"
+message = "Should never fire"
+"#,
+        std::path::Path::new("slopgate.toml"),
+    )
+    .unwrap();
+
+    let diff = "\
+diff --git a/src/api.ts b/src/api.ts
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1,0 +1,5 @@
++const a = eval(userInput);
++// slopgate-ignore[no-eval]: sandboxed expression engine
++const b = eval(safeExpr);
++const c = \"FORBIDDEN\";
+diff --git a/tests/api.test.ts b/tests/api.test.ts
+--- a/tests/api.test.ts
++++ b/tests/api.test.ts
+@@ -1,0 +1,3 @@
++test('eval allowed in tests by glob', () => {
++  expect(eval('1 + 1')).toBe(2);
++});
+";
+    let changes = parse_unified_diff(diff);
+    let report = analyze_changes(&changes, &cfg, None, true, SourceMode::None);
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "expected exactly 1 custom rule finding on src/api.ts:1, got: {:?}",
+        report.findings
+    );
+    assert_eq!(report.findings[0].rule_id, "no-eval");
+    assert_eq!(report.findings[0].file, "src/api.ts");
+    assert_eq!(report.findings[0].line, 1);
+}

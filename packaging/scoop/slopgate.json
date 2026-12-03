@@ -1,0 +1,24 @@
+{
+  "version": "0.3.0",
+  "description": "Deterministic Rust + tree-sitter diff gate catching AI coding slop with 0 LLM tokens",
+  "homepage": "https://github.com/F0Rextasy/slopgate",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/F0Rextasy/slopgate/releases/download/v0.3.0/slopgate-x86_64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_SHA256_X86_64_PC_WINDOWS_MSVC"
+    }
+  },
+  "bin": "slopgate.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/F0Rextasy/slopgate/releases/download/v$version/slopgate-x86_64-pc-windows-msvc.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}

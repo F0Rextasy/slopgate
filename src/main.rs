@@ -1,3 +1,4 @@
+mod audit;
 mod cli;
 mod config;
 mod diff;
@@ -14,12 +15,15 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 
+use crate::audit::{render_audit_history, run_audit_history};
 use crate::cli::{Cli, Command, HookAction, HookTarget};
 use crate::config::Config;
 use crate::diff::{collect_git_diff, git_repo_root, load_path_targets, parse_unified_diff};
 use crate::hooks::{
-    default_claude_settings_path, default_git_pre_commit_path, install_claude_hook,
-    install_git_hook, run_claude_hook, run_git_hook, uninstall_claude_hook, uninstall_git_hook,
+    default_claude_settings_path, default_codex_hooks_path, default_cursor_hooks_path,
+    default_git_pre_commit_path, install_claude_hook, install_codex_hook, install_cursor_hook,
+    install_git_hook, run_claude_hook, run_codex_hook, run_cursor_hook, run_git_hook,
+    uninstall_claude_hook, uninstall_codex_hook, uninstall_cursor_hook, uninstall_git_hook,
 };
 use crate::output::{enable_windows_vt, render_report};
 use crate::rules::{analyze_changes, built_in_rules, SourceMode};
@@ -146,6 +150,35 @@ fn run() -> Result<i32> {
                     }
                     Ok(0)
                 }
+                HookTarget::Cursor => {
+                    let p = path.unwrap_or_else(default_cursor_hooks_path);
+                    let added = install_cursor_hook(&p)?;
+                    if added {
+                        println!(
+                            "Installed Cursor afterFileEdit hook in {} (backup saved as .json.bak if new)",
+                            p.display()
+                        );
+                    } else {
+                        println!("Cursor slopgate hook already installed in {}", p.display());
+                    }
+                    Ok(0)
+                }
+                HookTarget::Codex => {
+                    let p = path.unwrap_or_else(default_codex_hooks_path);
+                    let added = install_codex_hook(&p)?;
+                    if added {
+                        println!(
+                            "Installed Codex CLI PostToolUse hook in {} (backup saved as .json.bak if new)",
+                            p.display()
+                        );
+                    } else {
+                        println!(
+                            "Codex CLI slopgate hook already installed in {}",
+                            p.display()
+                        );
+                    }
+                    Ok(0)
+                }
                 HookTarget::Git => {
                     let p = path.unwrap_or_else(default_git_pre_commit_path);
                     let added = install_git_hook(&p)?;
@@ -167,6 +200,18 @@ fn run() -> Result<i32> {
                     println!("Removed {} slopgate hook(s) from {}", removed, p.display());
                     Ok(0)
                 }
+                HookTarget::Cursor => {
+                    let p = path.unwrap_or_else(default_cursor_hooks_path);
+                    let removed = uninstall_cursor_hook(&p)?;
+                    println!("Removed {} slopgate hook(s) from {}", removed, p.display());
+                    Ok(0)
+                }
+                HookTarget::Codex => {
+                    let p = path.unwrap_or_else(default_codex_hooks_path);
+                    let removed = uninstall_codex_hook(&p)?;
+                    println!("Removed {} slopgate hook(s) from {}", removed, p.display());
+                    Ok(0)
+                }
                 HookTarget::Git => {
                     let p = path.unwrap_or_else(default_git_pre_commit_path);
                     let removed = uninstall_git_hook(&p)?;
@@ -180,9 +225,22 @@ fn run() -> Result<i32> {
             },
             HookAction::Run { target } => match target {
                 HookTarget::Claude => run_claude_hook(),
+                HookTarget::Cursor => run_cursor_hook(),
+                HookTarget::Codex => run_codex_hook(),
                 HookTarget::Git => run_git_hook(),
             },
         },
+
+        Command::AuditHistory {
+            commits,
+            repo,
+            format,
+            config,
+        } => {
+            let report = run_audit_history(commits, repo.as_deref(), config.as_deref())?;
+            println!("{}", render_audit_history(&report, format).trim_end());
+            Ok(0)
+        }
 
         Command::Bench { iterations } => {
             let iters = iterations.max(1);
@@ -206,7 +264,7 @@ fn run() -> Result<i32> {
             let p95 = times_ms[((times_ms.len() - 1) * 95) / 100];
 
             println!(
-                "slopgate in-memory engine benchmark ({} iterations, 4 languages: TS/JS/Py/Rust)",
+                "slopgate in-memory engine benchmark ({} iterations, 5 languages: TS/JS/Py/Rust/Go)",
                 iters
             );
             println!(
@@ -271,6 +329,16 @@ diff --git a/src/lib.rs b/src/lib.rs
 +        Err(_) => {{}}
 +    }}
 +    todo!()
++}}
+diff --git a/pkg/client.go b/pkg/client.go
+--- a/pkg/client.go
++++ b/pkg/client.go
+@@ -1,1 +1,6 @@
++func Fetch(url string) {{
++    if err != nil {{
++    }}
++    _ = closeConn()
++    panic(\"not implemented\")
 +}}
 ",
         tok = synthetic_tok

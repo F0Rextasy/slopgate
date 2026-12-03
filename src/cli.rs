@@ -23,8 +23,16 @@ pub enum OutputFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AuditFormat {
+    Human,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HookTarget {
     Claude,
+    Cursor,
+    Codex,
     Git,
 }
 
@@ -65,7 +73,7 @@ pub enum Command {
         config: Option<PathBuf>,
     },
 
-    /// List all 12 built-in deterministic slop rules.
+    /// List all 13 built-in deterministic slop rules.
     Rules,
 
     /// Create a default slopgate.toml in the current directory.
@@ -75,10 +83,29 @@ pub enum Command {
         force: bool,
     },
 
-    /// Install, uninstall, or execute Claude Code / Git hooks.
+    /// Install, uninstall, or execute Claude Code / Cursor / Codex / Git hooks.
     Hook {
         #[command(subcommand)]
         action: HookAction,
+    },
+
+    /// Replay the last N real git commits through slopgate and print a false-positive audit summary.
+    AuditHistory {
+        /// Number of recent non-merge commits to replay.
+        #[arg(long, default_value_t = 50)]
+        commits: usize,
+
+        /// Path to the git repository to audit (defaults to current directory).
+        #[arg(long)]
+        repo: Option<PathBuf>,
+
+        /// Output format: human (default) or json.
+        #[arg(long, value_enum, default_value_t = AuditFormat::Human)]
+        format: AuditFormat,
+
+        /// Path to a custom slopgate.toml config file.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
 
     /// Run a local multi-language AST + diff latency benchmark (0 LLM tokens).
@@ -91,12 +118,12 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum HookAction {
-    /// Install slopgate hook into Claude Code settings or Git pre-commit hook.
+    /// Install slopgate hook into Claude Code, Cursor, Codex, or Git pre-commit config.
     Install {
         #[arg(value_enum)]
         target: HookTarget,
 
-        /// Optional explicit settings.json or hook file path (useful for testing).
+        /// Optional explicit settings/hooks file path (useful for testing).
         #[arg(long)]
         path: Option<PathBuf>,
     },
@@ -106,12 +133,12 @@ pub enum HookAction {
         #[arg(value_enum)]
         target: HookTarget,
 
-        /// Optional explicit settings.json or hook file path.
+        /// Optional explicit settings/hooks file path.
         #[arg(long)]
         path: Option<PathBuf>,
     },
 
-    /// Run a hook handler directly (e.g., `slopgate hook run claude` reads PostToolUse JSON from stdin).
+    /// Run a hook handler directly (e.g., `slopgate hook run claude|cursor|codex|git`).
     Run {
         #[arg(value_enum)]
         target: HookTarget,

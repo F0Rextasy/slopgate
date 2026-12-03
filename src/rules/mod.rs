@@ -48,14 +48,21 @@ pub fn built_in_rules() -> &'static [RuleMeta] {
             id: "empty-catch",
             default_severity: Severity::Error,
             engine: "AST",
-            description: "Empty catch/except/Err(_) or .catch(() => {}) silently swallows errors.",
+            description: "Empty catch/except/Err(_)/if err != nil {} or swallowed _ = fn() silently hides errors.",
         },
         RuleMeta {
             id: "test-weakening",
             default_severity: Severity::Error,
             engine: "Diff+AST",
             description:
-                "Added test.skip/#[ignore]/it.todo, deleted test file, or net assertions removed.",
+                "Added test.skip/#[ignore]/t.Skip/it.todo, deleted test file, or net assertions removed.",
+        },
+        RuleMeta {
+            id: "hollow-test",
+            default_severity: Severity::Error,
+            engine: "AST",
+            description:
+                "Newly added test function contains zero assertions, expects, panics, or verification calls.",
         },
         RuleMeta {
             id: "tautology-assert",
@@ -76,7 +83,7 @@ pub fn built_in_rules() -> &'static [RuleMeta] {
             default_severity: Severity::Error,
             engine: "AST+Diff",
             description:
-                "Added unimplemented!(), todo!(), NotImplementedError, TODO: implement, or truncation slop.",
+                "Added unimplemented!(), todo!(), NotImplementedError, panic(\"TODO\"), TODO: implement, or truncation slop.",
         },
         RuleMeta {
             id: "hardcoded-secret",
@@ -169,10 +176,12 @@ pub(crate) struct FileScanCtx<'a> {
 
 pub(crate) struct CompiledPatterns {
     pub test_skip: Regex,
+    pub go_test_skip: Regex,
     pub assert_call: Regex,
     pub tautology_literal: Regex,
     pub tautology_expect: Regex,
     pub tautology_assert_eq: Regex,
+    pub tautology_go_equal: Regex,
     pub lint_bypass: Regex,
     pub placeholder_code: Regex,
     pub placeholder_comment: Regex,
@@ -192,12 +201,13 @@ pub(crate) fn patterns() -> &'static CompiledPatterns {
             r"\b(?:it|test|describe)\.(?:skip|todo)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|@pytest\.mark\.skip\b|\bpytest\.skip\s*\(|@unittest\.skip\b|#\[\s*ignore\b",
         )
         .unwrap(),
+        go_test_skip: Regex::new(r"\b(?:t|b|tb)\.Skip(?:Now|f)?\s*\(").unwrap(),
         assert_call: Regex::new(
-            r"\b(?:expect|assert|assert_eq|assert_ne|assertEqual|assertTrue|assertFalse)\s*!?\s*\(|\bassert\s+\S",
+            r"\b(?:expect|assert|assert_eq|assert_ne|assertEqual|assertTrue|assertFalse)\s*!?\s*\(|\bassert\s+\S|\b(?:t|b|tb)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|\b(?:assert|require)\.[A-Z][A-Za-z0-9_]*\s*\(",
         )
         .unwrap(),
         tautology_literal: Regex::new(
-            r"\bassert\s+True\s*(?:$|#|;|,)|\bassert\s+1\s*==\s*1\b|\bassert!\s*\(\s*true\s*\)",
+            r"\bassert\s+True\s*(?:$|#|;|,)|\bassert\s+1\s*==\s*1\b|\bassert!\s*\(\s*true\s*\)|\b(?:assert|require)\.True\s*\([^,]+,\s*true\s*\)",
         )
         .unwrap(),
         tautology_expect: Regex::new(
@@ -208,12 +218,16 @@ pub(crate) fn patterns() -> &'static CompiledPatterns {
             r"assert_eq!\s*\(\s*([A-Za-z0-9_]+)\s*,\s*([A-Za-z0-9_]+)\s*\)",
         )
         .unwrap(),
+        tautology_go_equal: Regex::new(
+            r"\b(?:assert|require)\.Equal\s*\([^,]+,\s*([A-Za-z0-9_]+)\s*,\s*([A-Za-z0-9_]+)\s*\)",
+        )
+        .unwrap(),
         lint_bypass: Regex::new(
-            r"@ts-ignore\b|@ts-expect-error\b|@ts-nocheck\b|eslint-disable\b|biome-ignore\b|#!?\[\s*allow\s*\(\s*(?:warnings|clippy::all)\s*\)\s*\]|#\s*(?:ruff:\s*)?noqa\s*$|#\s*type:\s*ignore\s*$|#\s*pylint:\s*disable=",
+            r"@ts-ignore\b|@ts-expect-error\b|@ts-nocheck\b|eslint-disable\b|biome-ignore\b|#!?\[\s*allow\s*\(\s*(?:warnings|clippy::all)\s*\)\s*\]|#\s*(?:ruff:\s*)?noqa\s*$|#\s*type:\s*ignore\s*$|#\s*pylint:\s*disable=|//\s*nolint(?::all)?\s*$",
         )
         .unwrap(),
         placeholder_code: Regex::new(
-            r"(?i)\bunimplemented!\s*\(|\btodo!\s*\(|\braise\s+NotImplementedError\b|throw\s+new\s+Error\s*\(\s*['\x22][^'\x22]*not\s+implemented",
+            r#"(?i)\bunimplemented!\s*\(|\btodo!\s*\(|\braise\s+NotImplementedError\b|throw\s+new\s+Error\s*\(\s*['"][^'"]*not\s+implemented|\bpanic\s*\(\s*["`][^"`]*(?:not\s+implemented|\btodo\b)"#,
         )
         .unwrap(),
         placeholder_comment: Regex::new(
@@ -225,11 +239,11 @@ pub(crate) fn patterns() -> &'static CompiledPatterns {
         )
         .unwrap(),
         debug_left: Regex::new(
-            r"(?i)\bdbg!\s*\(|\bdebugger\s*;|\bbreakpoint\s*\(\s*\)|\bpdb\.set_trace\s*\(\s*\)|console\.log\s*\(\s*['\x22](?:debug|here|test123)\b|\bprint\s*\(\s*['\x22](?:debug\b|here[!.\s]*['\x22]|test123\b)",
+            r"(?i)\bdbg!\s*\(|\bdebugger\s*;|\bbreakpoint\s*\(\s*\)|\bpdb\.set_trace\s*\(\s*\)|console\.log\s*\(\s*['\x22](?:debug|here|test123)\b|\bprint\s*\(\s*['\x22](?:debug\b|here[!.\s]*['\x22]|test123\b)|fmt\.Print(?:ln|f)?\s*\(\s*[\x22`](?:debug\b|here[!.\s]*[\x22`]|test123\b)",
         )
         .unwrap(),
         guard_line: Regex::new(
-            r"\bif\s*\(\s*!|\bis\s+None\s*:|\bif\s+not\s+\w|\bif\s+let\s+Err\s*\(|\breturn\s+Err\s*\(|\bthrow\s+new\s+\w*Error|\.(?:ok_or|ok_or_else)\s*\(|===?\s*(?:null|undefined)\b|[^\s?]\?\s*[;,\)]",
+            r"\bif\s*\(\s*!|\bis\s+None\s*:|\bif\s+not\s+\w|\bif\s+let\s+Err\s*\(|\breturn\s+Err\s*\(|\bthrow\s+new\s+\w*Error|\.(?:ok_or|ok_or_else)\s*\(|===?\s*(?:null|undefined)\b|[^\s?]\?\s*[;,\)]|\bif\s+\w+\s*!=\s*nil\b",
         )
         .unwrap(),
         comment_slop: Regex::new(
@@ -352,9 +366,10 @@ fn scan_single_file(
     // 2. Per-file diff-delta rules (test-weakening net assertions / deleted tests, guard-removal, dep-bloat)
     run_file_diff_delta_rules(&ctx, &mut out);
 
-    // 3. Tree-sitter AST rules (empty-catch, thin-wrapper) — skipped if both AST rules are Off
+    // 3. Tree-sitter AST rules (empty-catch, hollow-test, thin-wrapper)
     if !fc.added_lines.is_empty() {
         let ast_rules_active = enabled(cfg, "empty-catch", Severity::Error).is_some()
+            || enabled(cfg, "hollow-test", Severity::Error).is_some()
             || (!in_test_file && enabled(cfg, "thin-wrapper", Severity::Warn).is_some());
         if ast_rules_active {
             if let (Some((src, aligned)), Some((tree, _))) = (&loaded_source, &parsed) {

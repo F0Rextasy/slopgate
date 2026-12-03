@@ -1,0 +1,17 @@
+- id: slopgate
+  name: slopgate (AI slop diff gate)
+  description: Deterministic Rust + tree-sitter gate that catches AI coding slop in staged diffs (0 LLM tokens).
+  entry: slopgate check --staged
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+
+- id: slopgate-strict
+  name: slopgate strict (block warnings too)
+  description: Deterministic Rust + tree-sitter gate in strict mode (treats warnings as blocking errors).
+  entry: slopgate check --staged --strict
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]

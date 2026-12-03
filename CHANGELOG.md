@@ -2,6 +2,21 @@
 
 All notable changes to `slopgate` are documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Go language support (`tree-sitter-go`):** Added `Lang::Go` (`.go`, `*_test.go`) across AST and line rules:
+  - `empty-catch`: catches empty `if err != nil {}` blocks and swallowed `_ = fn()` error calls while allowing guarded returns (`if err != nil { return err }`), narrow checks (`if errors.Is(...)`), and non-call blank assignments (`_ = x`, `var _ io.Reader = ...`).
+  - `test-weakening`: catches `t.Skip`/`t.Skipf`/`t.SkipNow` in `*_test.go` (ignoring non-test `.Skip()` calls) and dropped `t.Error`/`t.Fatal`/`assert.`/`require.` assertions.
+  - `placeholder-impl`: catches `panic("not implemented")` and `panic("TODO...")` while allowing real runtime panics.
+  - `thin-wrapper`: catches exact pass-through free Go functions while skipping methods (implicit interfaces).
+  - `tautology-assert`, `guard-removal`, `lint-bypass` (`//nolint`), and `debug-leftover` (`fmt.Println("debug")`) support for Go.
+- **`hollow-test` rule (13th built-in rule, default `error`):** Deterministic AST rule across TypeScript, JavaScript, Python, Rust, and Go that blocks newly added test functions containing zero assertions, expects, panics, or verification helper calls (`assert*`/`expect*`/`check*`/`verify*`/`require*`). Automatically skips Rust `#[should_panic]`, `-> Result` tests with `?`, Python `@pytest.fixture`, and Go `TestMain`.
+- **`[[custom_rules]]` in `slopgate.toml`:** User-defined regex rules (`id`, `severity`, `pattern`, `message`, optional `file_glob`), validated and compiled eagerly on `Config::load` (rejecting invalid regexes, empty fields, duplicate IDs, and collisions with built-in rules). Respects inline `slopgate-ignore[<id>]: <reason>` suppressions and emits valid SARIF 2.1.0 rule entries.
+- **Multi-agent hook support (`cursor`, `codex`):** Extended `slopgate hook install/uninstall/run` to support Cursor (`~/.cursor/hooks.json`, `afterFileEdit`) and OpenAI Codex CLI (`~/.codex/hooks.json`, `PostToolUse`) alongside Claude Code and Git pre-commit.
+- **`slopgate audit-history --commits <N> [--repo <path>] [--format human|json]`:** Replays the last N non-merge git commits in any repository against exact historical blobs (`<sha>:<path>`) and reports commit counts, file counts, flagged commits, per-rule counts, and false-positive audit summary.
+- **CI, Pre-Commit & Distribution:** Added root `.pre-commit-hooks.yaml`, composite GitHub Action (`action.yml` with SHA-256 verification), `install.sh`, `packaging/homebrew/slopgate.rb`, `packaging/scoop/slopgate.json`, and `1280x640` Red-Ink Open Graph preview (`assets/og-social.png`).
+
 ## [0.2.0] - 2026-12-03
 
 ### Security

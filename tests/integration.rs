@@ -103,7 +103,7 @@ fn end_to_end_git_staged_blocks_slop_and_passes_clean_fix() {
             .as_array()
             .unwrap()
             .len(),
-        12
+        13
     );
     assert!(!sarif["runs"][0]["results"].as_array().unwrap().is_empty());
 
@@ -351,4 +351,284 @@ fn bench_and_rules_subcommands_succeed() {
         .unwrap();
     assert_eq!(out_bench.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out_bench.stdout).contains("0 ($0.00 / diff)"));
+}
+
+#[test]
+fn cursor_and_codex_hook_cli_install_run_uninstall_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("slopgate_multi_hook_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    init_git_repo(&dir);
+
+    // 1. Install & uninstall Cursor hooks.json via CLI
+    let cursor_cfg = dir.join(".cursor").join("hooks.json");
+    let out_ci = Command::new(slopgate_bin())
+        .args([
+            "hook",
+            "install",
+            "cursor",
+            "--path",
+            cursor_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_ci.status.code(), Some(0));
+    assert!(fs::read_to_string(&cursor_cfg)
+        .unwrap()
+        .contains("slopgate hook run cursor"));
+
+    // 2. Run Cursor afterFileEdit payload against untracked Go file with swallowed error
+    let bad_go = dir.join("src/client.go");
+    fs::write(
+        &bad_go,
+        "package client\nfunc Run() {\n\t_ = closeConn()\n}\n",
+    )
+    .unwrap();
+    let cursor_payload = serde_json::json!({
+        "file_path": bad_go.to_string_lossy(),
+        "workspace_roots": [dir.to_string_lossy()]
+    })
+    .to_string();
+    let mut child_cur = Command::new(slopgate_bin())
+        .args(["hook", "run", "cursor"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_cur
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(cursor_payload.as_bytes())
+        .unwrap();
+    let out_cur = child_cur.wait_with_output().unwrap();
+    assert_eq!(out_cur.status.code(), Some(0));
+    let dec_cur: serde_json::Value = serde_json::from_slice(&out_cur.stdout).unwrap();
+    assert_eq!(dec_cur["decision"], "block");
+    assert!(dec_cur["reason"].as_str().unwrap().contains("empty-catch"));
+
+    let out_cu = Command::new(slopgate_bin())
+        .args([
+            "hook",
+            "uninstall",
+            "cursor",
+            "--path",
+            cursor_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_cu.status.code(), Some(0));
+    assert!(!fs::read_to_string(&cursor_cfg)
+        .unwrap()
+        .contains("slopgate"));
+
+    // 3. Install, run, and uninstall Codex CLI hooks.json
+    let codex_cfg = dir.join(".codex").join("hooks.json");
+    let out_xi = Command::new(slopgate_bin())
+        .args([
+            "hook",
+            "install",
+            "codex",
+            "--path",
+            codex_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_xi.status.code(), Some(0));
+    assert!(fs::read_to_string(&codex_cfg)
+        .unwrap()
+        .contains("slopgate hook run codex"));
+
+    let codex_payload = serde_json::json!({
+        "cwd": dir.to_string_lossy(),
+        "tool_name": "apply_patch",
+        "tool_input": { "path": "src/client.go" }
+    })
+    .to_string();
+    let mut child_codex = Command::new(slopgate_bin())
+        .args(["hook", "run", "codex"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_codex
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(codex_payload.as_bytes())
+        .unwrap();
+    let out_codex = child_codex.wait_with_output().unwrap();
+    assert_eq!(out_codex.status.code(), Some(0));
+    let dec_codex: serde_json::Value = serde_json::from_slice(&out_codex.stdout).unwrap();
+    assert_eq!(dec_codex["decision"], "block");
+    assert!(dec_codex["reason"]
+        .as_str()
+        .unwrap()
+        .contains("empty-catch"));
+
+    let out_xu = Command::new(slopgate_bin())
+        .args([
+            "hook",
+            "uninstall",
+            "codex",
+            "--path",
+            codex_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_xu.status.code(), Some(0));
+    assert!(!fs::read_to_string(&codex_cfg).unwrap().contains("slopgate"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_history_replays_real_commits_in_human_and_json_formats() {
+    let dir = std::env::temp_dir().join(format!("slopgate_audit_hist_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("pkg")).unwrap();
+    init_git_repo(&dir);
+
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    };
+
+    // Commit 1: clean Go code
+    fs::write(
+        dir.join("pkg/calc.go"),
+        "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n",
+    )
+    .unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "feat: clean Go math"]);
+
+    // Commit 2: AI slop Go commit (empty err check + hollow test)
+    fs::write(
+        dir.join("pkg/calc.go"),
+        "package calc\n\nfunc Add(a, b int) int {\n\tif err != nil {\n\t}\n\treturn a + b\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("pkg/calc_test.go"),
+        "package calc\n\nimport \"testing\"\n\nfunc TestHollowAdd(t *testing.T) {\n\tv := Add(1, 2)\n\t_ = v\n}\n",
+    )
+    .unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "feat: add hollow test and empty err check"]);
+
+    let out_json = Command::new(slopgate_bin())
+        .args([
+            "audit-history",
+            "--commits",
+            "10",
+            "--repo",
+            dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_json.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(report["commits_scanned"], 2);
+    assert_eq!(report["clean_commits"], 1);
+    assert_eq!(report["flagged_commits"], 1);
+    assert_eq!(report["blocked_commits"], 1);
+    assert_eq!(report["per_rule_counts"]["empty-catch"], 1);
+    assert_eq!(report["per_rule_counts"]["hollow-test"], 1);
+
+    let out_human = Command::new(slopgate_bin())
+        .args([
+            "audit-history",
+            "--commits",
+            "10",
+            "--repo",
+            dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_human.status.code(), Some(0));
+    let human = String::from_utf8_lossy(&out_human.stdout);
+    assert!(human.contains("SLOPGATE AUDIT-HISTORY"));
+    assert!(human.contains("hollow-test"));
+    assert!(human.contains("empty-catch"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn custom_rules_cli_blocks_and_rejects_invalid_regex_config() {
+    let dir = std::env::temp_dir().join(format!("slopgate_custom_cli_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+
+    let good_cfg = dir.join("good.toml");
+    fs::write(
+        &good_cfg,
+        r#"
+[[custom_rules]]
+id = "no-danger"
+severity = "error"
+pattern = "dangerouslySetInnerHTML"
+message = "Avoid dangerouslySetInnerHTML without review."
+file_glob = "*.tsx"
+"#,
+    )
+    .unwrap();
+    let tsx = dir.join("src/view.tsx");
+    fs::write(
+        &tsx,
+        "export const View = () => <div dangerouslySetInnerHTML={{ __html: 'x' }} />;\n",
+    )
+    .unwrap();
+
+    let out = Command::new(slopgate_bin())
+        .args([
+            "check",
+            tsx.to_str().unwrap(),
+            "--config",
+            good_cfg.to_str().unwrap(),
+            "--format",
+            "sarif",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let sarif: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    assert!(rules.iter().any(|r| r["id"] == "no-danger"));
+
+    // Invalid regex in config must fail fast with exit code 2
+    let bad_cfg = dir.join("bad.toml");
+    fs::write(
+        &bad_cfg,
+        r#"
+[[custom_rules]]
+id = "bad-re"
+severity = "error"
+pattern = "(unclosed"
+message = "Invalid"
+"#,
+    )
+    .unwrap();
+    let out_bad = Command::new(slopgate_bin())
+        .args([
+            "check",
+            tsx.to_str().unwrap(),
+            "--config",
+            bad_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out_bad.stderr).contains("bad-re"));
+
+    let _ = fs::remove_dir_all(&dir);
 }
