@@ -1,15 +1,23 @@
 [package]
 name = "slopgate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
 description = "Deterministic Rust + tree-sitter gate that catches AI coding slop (fake tests, swallowed errors, lint bypasses, secret leaks) in milliseconds with 0 LLM tokens."
 license = "MIT"
 repository = "https://github.com/F0Rextasy/slopgate"
+homepage = "https://crates.io/crates/slopgate"
 readme = "README.md"
-exclude = ["assets/demo.gif", "assets/demo-blocked.png", "PLAN.md"]
+exclude = ["assets/demo.gif", "assets/demo-blocked.png", "PLAN.md", ".github/**"]
 keywords = ["ai-slop", "tree-sitter", "code-review", "claude-code", "cli"]
 categories = ["command-line-utilities", "development-tools"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [dependencies]
 anyhow = "1"

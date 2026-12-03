@@ -19,6 +19,7 @@ pub enum OutputFormat {
     Agent,
     Json,
     Sarif,
+    Github,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -32,25 +33,26 @@ pub enum Command {
     /// Check staged diff, working diff, a unified diff file, or specific paths for AI slop.
     Check {
         /// Optional files or directories to scan directly (if omitted, scans git diff).
+        #[arg(conflicts_with_all = ["staged", "diff", "base", "diff_file"])]
         paths: Vec<PathBuf>,
 
         /// Scan staged git changes (`git diff --cached -U0`).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["diff", "base", "diff_file", "paths"])]
         staged: bool,
 
         /// Scan unstaged git working-tree changes (`git diff -U0`).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["staged", "base", "diff_file", "paths"])]
         diff: bool,
 
         /// Scan diff against a git base ref (`git diff <base>...HEAD -U0`).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["staged", "diff", "diff_file", "paths"])]
         base: Option<String>,
 
-        /// Scan a unified diff file directly (useful for CI and reproducible benchmarks).
-        #[arg(long)]
+        /// Scan a unified diff file directly (pass `-` to read unified diff from stdin).
+        #[arg(long, conflicts_with_all = ["staged", "diff", "base", "paths"])]
         diff_file: Option<PathBuf>,
 
-        /// Output format: human (default), agent (ultra-compact), json, or sarif.
+        /// Output format: human (default), agent (ultra-compact), json, sarif, or github.
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
 
@@ -73,7 +75,7 @@ pub enum Command {
         force: bool,
     },
 
-    /// Install or uninstall Claude Code / Git pre-commit hooks.
+    /// Install, uninstall, or execute Claude Code / Git hooks.
     Hook {
         #[command(subcommand)]
         action: HookAction,
@@ -89,7 +91,7 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum HookAction {
-    /// Install slopgate hook into Claude Code settings or `.git/hooks/pre-commit`.
+    /// Install slopgate hook into Claude Code settings or Git pre-commit hook.
     Install {
         #[arg(value_enum)]
         target: HookTarget,
@@ -107,5 +109,11 @@ pub enum HookAction {
         /// Optional explicit settings.json or hook file path.
         #[arg(long)]
         path: Option<PathBuf>,
+    },
+
+    /// Run a hook handler directly (e.g., `slopgate hook run claude` reads PostToolUse JSON from stdin).
+    Run {
+        #[arg(value_enum)]
+        target: HookTarget,
     },
 }

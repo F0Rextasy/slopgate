@@ -3,6 +3,7 @@
 
 max_files = 15
 max_added_lines = 600
+max_file_bytes = 2097152 # 2 MB
 
 ignore = [
   "node_modules",
@@ -14,6 +15,7 @@ ignore = [
   "package-lock.json",
   "pnpm-lock.yaml",
   "yarn.lock",
+  "*.generated.ts",
 ]
 
 [rules]

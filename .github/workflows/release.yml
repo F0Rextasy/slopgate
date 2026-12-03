@@ -7,39 +7,91 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
+  test:
+    name: Test Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo run --locked -- check src --strict
+
   build:
     name: Build ${{ matrix.target }}
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
             ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: zip
     steps:
       - uses: actions/checkout@v4
+      - name: Install musl-tools (Linux musl target)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         run: |
-          cd target/${{ matrix.target }}/release
-          tar -czf ../../../slopgate-${{ matrix.target }}.tar.gz slopgate
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/slopgate LICENSE README.md dist/
+          tar -czf slopgate-${{ matrix.target }}.tar.gz -C dist slopgate LICENSE README.md
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/slopgate.exe -DestinationPath slopgate-${{ matrix.target }}.zip
-      - uses: softprops/action-gh-release@v2
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/slopgate.exe, LICENSE, README.md dist/
+          Compress-Archive -Path dist/slopgate.exe, dist/LICENSE, dist/README.md -DestinationPath slopgate-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
         with:
-          files: slopgate-${{ matrix.target }}.${{ matrix.ext }}
+          name: release-${{ matrix.target }}
+          path: slopgate-${{ matrix.target }}.${{ matrix.ext }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum slopgate-* > SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: artifacts/slopgate-*
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

@@ -7,23 +7,25 @@ mod parser;
 mod rules;
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 
-use crate::cli::{Cli, Command, HookAction, HookTarget, OutputFormat};
+use crate::cli::{Cli, Command, HookAction, HookTarget};
 use crate::config::Config;
-use crate::diff::{collect_git_diff, load_path_targets, parse_unified_diff};
+use crate::diff::{collect_git_diff, git_repo_root, load_path_targets, parse_unified_diff};
 use crate::hooks::{
     default_claude_settings_path, default_git_pre_commit_path, install_claude_hook,
-    install_git_hook, uninstall_claude_hook, uninstall_git_hook,
+    install_git_hook, run_claude_hook, run_git_hook, uninstall_claude_hook, uninstall_git_hook,
 };
 use crate::output::{enable_windows_vt, render_report};
-use crate::rules::{analyze_changes, built_in_rules};
+use crate::rules::{analyze_changes, built_in_rules, SourceMode};
 
 const EXAMPLE_CONFIG: &str = include_str!("../slopgate.example.toml");
+const MAX_DIFF_STDIN_BYTES: u64 = 20 * 1024 * 1024; // 20 MB
 
 fn main() {
     enable_windows_vt();
@@ -51,23 +53,47 @@ fn run() -> Result<i32> {
             config,
         } => {
             let cfg = Config::load(config.as_deref())?;
-            let changes = if let Some(df) = diff_file {
-                let raw = fs::read_to_string(&df)
-                    .with_context(|| format!("failed to read diff file {}", df.display()))?;
-                parse_unified_diff(&raw)
+            let (changes, repo_root, is_diff_mode, source_mode) = if let Some(df) = diff_file {
+                let raw = if df.as_os_str() == "-" {
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .take(MAX_DIFF_STDIN_BYTES)
+                        .read_to_string(&mut buf)
+                        .context("failed to read unified diff from stdin")?;
+                    buf
+                } else {
+                    fs::read_to_string(&df)
+                        .with_context(|| format!("failed to read diff file {}", df.display()))?
+                };
+                // Never read arbitrary disk files when scanning an untrusted unified diff file.
+                (parse_unified_diff(&raw), None, true, SourceMode::None)
             } else if !paths.is_empty() && !staged && !diff && base.is_none() {
-                load_path_targets(&paths, &cfg)?
+                (
+                    load_path_targets(&paths, &cfg)?,
+                    None,
+                    false,
+                    SourceMode::None,
+                )
             } else {
                 let raw = collect_git_diff(staged, base.as_deref())?;
-                parse_unified_diff(&raw)
+                let root = git_repo_root(None);
+                let mode = if staged {
+                    SourceMode::Staged
+                } else if base.is_some() {
+                    SourceMode::Head
+                } else {
+                    SourceMode::WorkingTree
+                };
+                (parse_unified_diff(&raw), root, true, mode)
             };
 
-            let repo_root = if !paths.is_empty() {
-                None
-            } else {
-                Some(Path::new("."))
-            };
-            let report = analyze_changes(&changes, &cfg, repo_root);
+            let report = analyze_changes(
+                &changes,
+                &cfg,
+                repo_root.as_deref(),
+                is_diff_mode,
+                source_mode,
+            );
             print!("{}", render_report(&report, format, strict));
 
             if report.is_blocked(strict) {
@@ -78,11 +104,11 @@ fn run() -> Result<i32> {
         }
 
         Command::Rules => {
-            println!("{:<18} {:<7} {:<10} DESCRIPTION", "RULE", "LEVEL", "ENGINE");
-            println!("{}", "-".repeat(78));
+            println!("{:<18} {:<7} {:<11} DESCRIPTION", "RULE", "LEVEL", "ENGINE");
+            println!("{}", "-".repeat(79));
             for r in built_in_rules() {
                 println!(
-                    "{:<18} {:<7} {:<10} {}",
+                    "{:<18} {:<7} {:<11} {}",
                     r.id,
                     r.default_severity.as_str(),
                     r.engine,
@@ -109,7 +135,7 @@ fn run() -> Result<i32> {
                     let added = install_claude_hook(&p)?;
                     if added {
                         println!(
-                            "Installed Claude Code PostToolUse hook in {} (backup saved as .bak)",
+                            "Installed Claude Code PostToolUse hook in {} (backup saved as .json.bak if new)",
                             p.display()
                         );
                     } else {
@@ -152,6 +178,10 @@ fn run() -> Result<i32> {
                     Ok(0)
                 }
             },
+            HookAction::Run { target } => match target {
+                HookTarget::Claude => run_claude_hook(),
+                HookTarget::Git => run_git_hook(),
+            },
         },
 
         Command::Bench { iterations } => {
@@ -160,14 +190,14 @@ fn run() -> Result<i32> {
             let cfg = Config::default();
 
             // Warmup once
-            let changes = parse_unified_diff(sample);
-            let warmup = analyze_changes(&changes, &cfg, None);
+            let changes = parse_unified_diff(&sample);
+            let warmup = analyze_changes(&changes, &cfg, None, true, SourceMode::None);
 
             let mut times_ms = Vec::with_capacity(iters);
             for _ in 0..iters {
                 let t0 = Instant::now();
-                let parsed = parse_unified_diff(sample);
-                let _ = analyze_changes(&parsed, &cfg, None);
+                let parsed = parse_unified_diff(&sample);
+                let _ = analyze_changes(&parsed, &cfg, None, true, SourceMode::None);
                 times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
             }
             times_ms.sort_by(|a, b| a.total_cmp(b));
@@ -176,61 +206,73 @@ fn run() -> Result<i32> {
             let p95 = times_ms[((times_ms.len() - 1) * 95) / 100];
 
             println!(
-                "slopgate benchmark ({} iterations, 4 languages: TS/JS/Py/Rust)",
+                "slopgate in-memory engine benchmark ({} iterations, 4 languages: TS/JS/Py/Rust)",
                 iters
             );
             println!(
                 "  Findings caught : {} errors, {} warnings (deterministic)",
                 warmup.error_count, warmup.warn_count
             );
-            println!("  Latency (avg)   : {:.2} ms", avg);
-            println!("  Latency (p50)   : {:.2} ms", p50);
-            println!("  Latency (p95)   : {:.2} ms", p95);
+            println!(
+                "  Engine avg      : {:.2} ms (excludes git/process startup)",
+                avg
+            );
+            println!("  Engine p50      : {:.2} ms", p50);
+            println!("  Engine p95      : {:.2} ms", p95);
             println!("  LLM tokens used : 0 ($0.00 / diff)");
-            let _ = OutputFormat::Human;
             Ok(0)
         }
     }
 }
 
-fn bench_sample_diff() -> &'static str {
-    "\
+fn bench_sample_diff() -> String {
+    let synthetic_tok = ["ghp_", "1234567890abcdefghij1234567890abcd"].concat();
+    format!(
+        "\
 diff --git a/src/auth.ts b/src/auth.ts
 --- a/src/auth.ts
 +++ b/src/auth.ts
-@@ -12,2 +12,6 @@
--if (!session) return null;
-+// Initialize the auth handler
-+export function login(token: string) {
-+  // @ts-ignore
-+  try { verify(token); } catch (e) {}
-+}
+@@ -1,3 +1,11 @@
+-if (!req.user) throw new Error('unauthorized');
++// Initialize the auth client
++// @ts-ignore
++export function wrapLogin(u: string) {{
++  return doLogin(u);
++}}
++export function check() {{
++  console.log('DEBUG token check');
++  try {{ run(); }} catch (e) {{}}
++  const k = '{tok}';
++}}
 diff --git a/tests/auth.test.ts b/tests/auth.test.ts
 --- a/tests/auth.test.ts
 +++ b/tests/auth.test.ts
-@@ -4,3 +4,2 @@
--expect(user.isAdmin).toBe(true);
+@@ -1,2 +1,1 @@
+-expect(user.ok).toBe(true);
 -expect(res.status).toBe(200);
-+it.skip('verifies admin login', () => expect(true).toBe(true));
++it.skip('checks auth', () => expect(true).toBe(true));
 diff --git a/src/worker.py b/src/worker.py
 --- a/src/worker.py
 +++ b/src/worker.py
-@@ -8,1 +8,5 @@
-+def process_job(payload):
+@@ -1,1 +1,5 @@
++def run_job(x):
 +    try:
-+        run_task(payload)
++        work(x)
 +    except Exception:
 +        pass
-diff --git a/src/cache.rs b/src/cache.rs
---- a/src/cache.rs
-+++ b/src/cache.rs
-@@ -20,1 +20,6 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,1 +1,7 @@
 +#[allow(warnings)]
-+pub fn load_item(id: u64) {
-+    match fetch(id) {
-+        Ok(v) => use_val(v),
-+        Err(_) => {}
-+    }
-+}
-"
++pub fn load() {{
++    match read() {{
++        Ok(v) => use_it(v),
++        Err(_) => {{}}
++    }}
++    todo!()
++}}
+",
+        tok = synthetic_tok
+    )
 }

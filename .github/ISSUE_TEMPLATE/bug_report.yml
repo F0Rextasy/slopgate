@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a false positive, false negative, crash, or hook issue in slopgate
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the false positive, missed slop pattern, or unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction (diff or code snippet)
+      description: Paste a minimal unified diff or file snippet that reproduces the issue.
+      render: diff
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: slopgate version & OS
+      placeholder: "e.g. slopgate 0.2.0 on Windows 11 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
